@@ -1,0 +1,62 @@
+name: Windows Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch name or commit SHA to build and publish as a release.
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Version number
+        id: version
+        shell: bash
+        run: |
+          echo "VERSION_ID=$(git describe --tags --long --always)" >> "$GITHUB_OUTPUT"
+          echo "COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Dependencies
+        run: vcpkg install --triplet x64-windows boost-algorithm boost-date-time boost-endian boost-functional boost-iostreams boost-rational boost-signals2 boost-stacktrace doctest minizip nlohmann-json pugixml
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          arch: win64_msvc2019_64
+          version: 6.7.2
+
+      - name: Generate Project
+        run: cmake -A x64 -B ./build -DPTE_ENABLE_PCH=1 -DCMAKE_TOOLCHAIN_FILE="${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake"
+
+      - name: Build
+        run: cmake --build ./build --config Release
+
+      - name: Test
+        run: ./build/bin/pte_tests.exe
+
+      - name: Build Installer
+        env:
+          VERSION_ID: ${{ steps.version.outputs.VERSION_ID }}
+        run: |
+          choco install innosetup -y -v
+          iscc installer/windows/installer.iss
+          Move-Item installer/windows/powertabeditor.exe "installer/windows/powertabeditor-windows-$env:VERSION_ID.exe"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_ID: ${{ steps.version.outputs.VERSION_ID }}
+          COMMIT_SHA: ${{ steps.version.outputs.COMMIT_SHA }}
+        run: gh release create "$env:VERSION_ID" "installer/windows/powertabeditor-windows-$env:VERSION_ID.exe" --target "$env:COMMIT_SHA" --generate-notes
